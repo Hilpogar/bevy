@@ -693,7 +693,6 @@ where
     buffer: Option<Buffer>,
     len: usize,
     capacity: usize,
-    item_size: usize,
     buffer_usage: BufferUsages,
     label: Option<String>,
     label_changed: bool,
@@ -710,7 +709,6 @@ where
             len: 0,
             buffer: None,
             capacity: 0,
-            item_size: size_of::<T>(),
             buffer_usage,
             label: None,
             label_changed: false,
@@ -795,7 +793,7 @@ where
         }
 
         self.capacity = capacity;
-        let size = self.item_size * capacity;
+        let size = T::SHADER_SIZE.get() as usize * capacity;
         self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
             label: make_buffer_label::<Self>(&self.label),
             size: size as BufferAddress,
@@ -951,6 +949,24 @@ where
         let first_index = self.values.len() + self.uninit_element_count;
         self.uninit_element_count += count;
         first_index
+    }
+
+    /// Sets the value at the given index to the given value.
+    pub fn set(&mut self, index: usize, value: T) {
+        self.values[index] = value;
+    }
+}
+
+impl<T> PartialBufferVec<T>
+where
+    T: NoUninit + Default,
+{
+    /// Pushes `count` copies of `T::default` to the array.
+    pub fn push_multiple_init(&mut self, count: usize) -> usize {
+        debug_assert_eq!(self.uninit_element_count, 0);
+        let index = self.values.len();
+        self.values.extend(iter::repeat_n(T::default(), count));
+        index
     }
 }
 

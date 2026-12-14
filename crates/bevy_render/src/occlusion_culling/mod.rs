@@ -8,7 +8,7 @@ use bevy_ecs::{component::Component, entity::Entity, prelude::ReflectComponent};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_shader::load_shader_library;
 
-use crate::{extract_component::ExtractComponent, render_resource::TextureView};
+use crate::{extract_component::ExtractComponent, render_resource::TextureView, RenderApp};
 
 /// Enables GPU occlusion culling.
 ///
@@ -18,7 +18,7 @@ pub struct OcclusionCullingPlugin;
 
 impl Plugin for OcclusionCullingPlugin {
     fn build(&self, app: &mut App) {
-        load_shader_library!(app, "mesh_preprocess_types.wgsl");
+        load_shader_library!(app, "mesh_preprocess_types.wesl");
     }
 }
 
@@ -69,6 +69,7 @@ impl Plugin for OcclusionCullingPlugin {
 /// https://medium.com/@mil_kru/two-pass-occlusion-culling-4100edcad501
 #[derive(Component, ExtractComponent, Clone, Copy, Default, Reflect)]
 #[reflect(Component, Default, Clone)]
+#[extract_app(RenderApp)]
 pub struct OcclusionCulling;
 
 /// A render-world component that contains resources necessary to perform
@@ -80,12 +81,6 @@ pub struct OcclusionCulling;
 pub struct OcclusionCullingSubview {
     /// A texture view of the Z-buffer.
     pub depth_texture_view: TextureView,
-    /// The size of the texture along both dimensions.
-    ///
-    /// Because [`OcclusionCullingSubview`] is only currently used for shadow
-    /// maps, they're guaranteed to have sizes equal to a power of two, so we
-    /// don't have to store the two dimensions individually here.
-    pub depth_texture_size: u32,
 }
 
 /// A render-world component placed on each camera that stores references to all

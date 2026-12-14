@@ -8,6 +8,8 @@ mod message_registry;
 mod message_writer;
 mod messages;
 mod mut_iterators;
+#[cfg(feature = "std")]
+mod parallel_message_writer;
 mod update;
 
 pub use iterators::*;
@@ -18,6 +20,8 @@ pub use message_registry::*;
 pub use message_writer::*;
 pub use messages::*;
 pub use mut_iterators::*;
+#[cfg(feature = "std")]
+pub use parallel_message_writer::*;
 pub use update::*;
 
 pub use bevy_ecs_macros::Message;
@@ -37,6 +41,9 @@ use core::{
 /// Messages can be written with [`MessageWriter`] and read using the [`MessageReader`] system parameter.
 /// Messages are stored in the [`Messages<M>`] resource, and require periodically polling the world for new messages,
 /// typically in a system that runs as part of a schedule.
+///
+/// A [`MessageReader`] system parameter tracks the consumption of these events on a per-system basis using a [`Local<MessageCursor>`],
+/// which will guarantee each system an opportunity to read the event once.
 ///
 /// While the polling imposes a small overhead, messages are useful for efficiently batch processing
 /// a large number of messages at once. For cases like these, messages can be more efficient than [`Event`]s (which are handled via [`Observer`]s).
@@ -88,6 +95,7 @@ use core::{
 /// ```
 /// [`Event`]: crate::event::Event
 /// [`Observer`]: crate::observer::Observer
+/// [`Local<MessageCursor>`]: crate::system::Local
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an `Message`",
     label = "invalid `Message`",

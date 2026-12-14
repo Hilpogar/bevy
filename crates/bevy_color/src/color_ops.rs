@@ -1,15 +1,15 @@
-use bevy_math::{ops, Vec3, Vec4};
+use bevy_math::{Vec3, Vec4};
 
 /// Methods for changing the luminance of a color. Note that these methods are not
 /// guaranteed to produce consistent results across color spaces,
 /// but will be within a given space.
 pub trait Luminance: Sized {
-    /// Return the luminance of this color (0.0 - 1.0).
+    /// Return the luminance of this color. SDR colors are in `[0.0, 1.0]`. An HDR
+    /// color's luminance can be above or below 1.0.
     fn luminance(&self) -> f32;
 
-    /// Return a new version of this color with the given luminance. The resulting color will
-    /// be clamped to the valid range for the color space; for some color spaces, clamping
-    /// may cause the hue or chroma to change.
+    /// Return a new version of this color with the given luminance. The result is not
+    /// clamped, so an out-of-range target is stored as-is.
     fn with_luminance(&self, value: f32) -> Self;
 
     /// Return a darker version of this color. The `amount` should be between 0.0 and 1.0.
@@ -23,7 +23,8 @@ pub trait Luminance: Sized {
     /// Return a lighter version of this color. The `amount` should be between 0.0 and 1.0.
     /// The amount represents an absolute increase in luminance, and is distributive:
     /// `color.lighter(a).lighter(b) == color.lighter(a + b)`. Colors are clamped to white
-    /// if the amount would cause them to go above white.
+    /// if the amount would cause them to go above white, so this operation is not suitable
+    /// for HDR colors. To scale an HDR color, use [`with_luminance`](Luminance::with_luminance).
     ///
     /// For a relative increase in luminance, you can simply `mix()` with white.
     fn lighter(&self, amount: f32) -> Self;
@@ -104,8 +105,7 @@ pub trait Hue: Sized {
 
     /// Return a new version of this color with the hue channel rotated by the given degrees.
     fn rotate_hue(&self, degrees: f32) -> Self {
-        let rotated_hue = ops::rem_euclid(self.hue() + degrees, 360.);
-        self.with_hue(rotated_hue)
+        self.with_hue(rotate_hue(self.hue(), degrees))
     }
 }
 
@@ -126,42 +126,60 @@ pub trait Saturation: Sized {
 
 /// Trait with methods for converting colors to non-color types
 pub trait ColorToComponents {
-    /// Convert to an f32 array
+    /// Convert to an `f32` array
     fn to_f32_array(self) -> [f32; 4];
-    /// Convert to an f32 array without the alpha value
+    /// Convert to an `f32` array without the alpha value
     fn to_f32_array_no_alpha(self) -> [f32; 3];
-    /// Convert to a Vec4
+    /// Convert to a `Vec4`
     fn to_vec4(self) -> Vec4;
-    /// Convert to a Vec3
+    /// Convert to a `Vec3`
     fn to_vec3(self) -> Vec3;
-    /// Convert from an f32 array
+    /// Convert from an `f32` array
     fn from_f32_array(color: [f32; 4]) -> Self;
-    /// Convert from an f32 array without the alpha value
+    /// Convert from an `f32` array without the alpha value
     fn from_f32_array_no_alpha(color: [f32; 3]) -> Self;
-    /// Convert from a Vec4
+    /// Convert from a `Vec4`
     fn from_vec4(color: Vec4) -> Self;
-    /// Convert from a Vec3
+    /// Convert from a `Vec3`
     fn from_vec3(color: Vec3) -> Self;
 }
 
 /// Trait with methods for converting colors to packed non-color types
 pub trait ColorToPacked {
-    /// Convert to [u8; 4] where that makes sense (Srgba is most relevant)
+    /// Convert to `[u8; 4]` where that makes sense (Srgba is most relevant)
     fn to_u8_array(self) -> [u8; 4];
-    /// Convert to [u8; 3] where that makes sense (Srgba is most relevant)
+    /// Convert to `[u8; 3]` where that makes sense (Srgba is most relevant)
     fn to_u8_array_no_alpha(self) -> [u8; 3];
-    /// Convert from [u8; 4] where that makes sense (Srgba is most relevant)
+    /// Convert from `[u8; 4]` where that makes sense (Srgba is most relevant)
     fn from_u8_array(color: [u8; 4]) -> Self;
-    /// Convert to [u8; 3] where that makes sense (Srgba is most relevant)
+    /// Convert to `[u8; 3]` where that makes sense (Srgba is most relevant)
     fn from_u8_array_no_alpha(color: [u8; 3]) -> Self;
 }
 
 /// Utility function for interpolating hue values. This ensures that the interpolation
 /// takes the shortest path around the color wheel, and that the result is always between
 /// 0 and 360.
-pub(crate) fn lerp_hue(a: f32, b: f32, t: f32) -> f32 {
-    let diff = ops::rem_euclid(b - a + 180.0, 360.) - 180.;
-    ops::rem_euclid(a + diff * t, 360.)
+#[inline]
+pub(crate) const fn lerp_hue(a: f32, b: f32, t: f32) -> f32 {
+    let diff = rem_euclid(b - a + 180.0, 360.) - 180.;
+    rem_euclid(a + diff * t, 360.)
+}
+
+/// Rotates `hue` by `degrees`, wrapping into `[0, 360)`.
+#[inline]
+pub(crate) const fn rotate_hue(hue: f32, degrees: f32) -> f32 {
+    rem_euclid(hue + degrees, 360.0)
+}
+
+/// [`f32::rem_euclid`] is not `const`.
+#[inline]
+const fn rem_euclid(value: f32, modulus: f32) -> f32 {
+    let remainder = value % modulus;
+    if remainder < 0.0 {
+        remainder + modulus.abs()
+    } else {
+        remainder
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +199,25 @@ mod tests {
         assert_eq!(hsla.rotate_hue(0.0), hsla);
         assert_eq!(hsla.rotate_hue(360.0), hsla);
         assert_eq!(hsla.rotate_hue(-360.0), hsla);
+
+        assert_eq!(Hue::rotate_hue(&hsla, 90.0), Hsla::hsl(270.0, 1.0, 0.5));
+        assert_eq!(Hue::rotate_hue(&hsla, -90.0), Hsla::hsl(90.0, 1.0, 0.5));
+
+        const BASE: Hsla = Hsla::new(180., 1., 0.5, 1.);
+        const ROTATED: Hsla = BASE.rotate_hue(90.0);
+        const WRAPPED: Hsla = BASE.rotate_hue(-270.0);
+        const HUE: f32 = WRAPPED.hue();
+        const REPLACED: Hsla = BASE.with_hue(45.0);
+        const FADED: Hsla = BASE.with_alpha(0.5);
+        const ALPHA: f32 = FADED.alpha();
+        const MIXED: Hsla = BASE.with_hue(350.0).mix(&BASE.with_hue(10.0), 0.5);
+        assert_eq!(ROTATED, Hsla::hsl(270.0, 1.0, 0.5));
+        assert_eq!(WRAPPED, Hsla::hsl(270.0, 1.0, 0.5));
+        assert_eq!(HUE, 270.0);
+        assert_eq!(REPLACED, Hsla::hsl(45.0, 1.0, 0.5));
+        assert_eq!(FADED, Hsla::new(180.0, 1.0, 0.5, 0.5));
+        assert_eq!(ALPHA, 0.5);
+        assert_eq!(MIXED, Hsla::hsl(0.0, 1.0, 0.5));
     }
 
     #[test]

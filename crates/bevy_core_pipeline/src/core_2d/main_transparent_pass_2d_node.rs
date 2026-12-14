@@ -9,7 +9,7 @@ use bevy_render::{
     render_phase::ViewSortedRenderPhases,
     render_resource::{RenderPassDescriptor, StoreOp},
     renderer::{RenderContext, ViewQuery},
-    view::{ExtractedView, ViewDepthTexture, ViewTarget},
+    view::{ExtractedView, ViewDepthStencilTexture, ViewTarget},
 };
 
 pub fn main_transparent_pass_2d(
@@ -18,7 +18,7 @@ pub fn main_transparent_pass_2d(
         &ExtractedCamera,
         &ExtractedView,
         &ViewTarget,
-        &ViewDepthTexture,
+        &ViewDepthStencilTexture,
     )>,
     transparent_phases: Res<ViewSortedRenderPhases<Transparent2d>>,
     mut ctx: RenderContext,
@@ -30,6 +30,10 @@ pub fn main_transparent_pass_2d(
     else {
         return;
     };
+
+    if transparent_phase.items.is_empty() {
+        return;
+    }
 
     #[cfg(feature = "trace")]
     let _span = info_span!("main_transparent_pass_2d").entered();
@@ -61,12 +65,10 @@ pub fn main_transparent_pass_2d(
             render_pass.set_camera_viewport(viewport);
         }
 
-        if !transparent_phase.items.is_empty() {
-            #[cfg(feature = "trace")]
-            let _transparent_span = info_span!("transparent_main_pass_2d").entered();
-            if let Err(err) = transparent_phase.render(&mut render_pass, world, view_entity) {
-                error!("Error encountered while rendering the transparent 2D phase {err:?}");
-            }
+        #[cfg(feature = "trace")]
+        let _transparent_span = info_span!("transparent_main_pass_2d").entered();
+        if let Err(err) = transparent_phase.render(&mut render_pass, world, view_entity) {
+            error!("Error encountered while rendering the transparent 2D phase {err:?}");
         }
 
         pass_span.end(&mut render_pass);
@@ -74,7 +76,7 @@ pub fn main_transparent_pass_2d(
 
     // WebGL2 quirk: if ending with a render pass with a custom viewport, the viewport isn't
     // reset for the next render pass so add an empty render pass without a custom viewport
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     if camera.viewport.is_some() {
         #[cfg(feature = "trace")]
         let _reset_viewport_pass_2d = info_span!("reset_viewport_pass_2d").entered();

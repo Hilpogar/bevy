@@ -1,8 +1,9 @@
 use crate::{
-    color_difference::EuclideanDistance, impl_componentwise_vector_space, Alpha, ColorToComponents,
-    Gray, Hsla, Hsva, Hwba, Lcha, LinearRgba, Luminance, Mix, Srgba, StandardColor, Xyza,
+    color_difference::EuclideanDistance, impl_componentwise_vector_space, impl_const_color_ops,
+    okcolor_convert::libm_cbrtf, ColorToComponents, Gray, Hsla, Hsva, Hwba, Lcha, LinearRgba,
+    Luminance, Srgba, StandardColor, Xyza,
 };
-use bevy_math::{ops, FloatPow, Vec3, Vec4};
+use bevy_math::{FloatPow, Vec3, Vec4};
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::prelude::*;
 
@@ -36,6 +37,8 @@ pub struct Oklaba {
 impl StandardColor for Oklaba {}
 
 impl_componentwise_vector_space!(Oklaba, [lightness, a, b, alpha]);
+
+impl_const_color_ops!(Oklaba, [lightness, a, b]);
 
 impl Oklaba {
     /// Construct a new [`Oklaba`] color from components.
@@ -93,39 +96,9 @@ impl Default for Oklaba {
     }
 }
 
-impl Mix for Oklaba {
-    #[inline]
-    fn mix(&self, other: &Self, factor: f32) -> Self {
-        let n_factor = 1.0 - factor;
-        Self {
-            lightness: self.lightness * n_factor + other.lightness * factor,
-            a: self.a * n_factor + other.a * factor,
-            b: self.b * n_factor + other.b * factor,
-            alpha: self.alpha * n_factor + other.alpha * factor,
-        }
-    }
-}
-
 impl Gray for Oklaba {
     const BLACK: Self = Self::new(0., 0., 0., 1.);
     const WHITE: Self = Self::new(1.0, 0.0, 0.000000059604645, 1.0);
-}
-
-impl Alpha for Oklaba {
-    #[inline]
-    fn with_alpha(&self, alpha: f32) -> Self {
-        Self { alpha, ..*self }
-    }
-
-    #[inline]
-    fn alpha(&self) -> f32 {
-        self.alpha
-    }
-
-    #[inline]
-    fn set_alpha(&mut self, alpha: f32) {
-        self.alpha = alpha;
-    }
 }
 
 impl Luminance for Oklaba {
@@ -245,9 +218,9 @@ impl From<LinearRgba> for Oklaba {
         let l = 0.41222146 * red + 0.53633255 * green + 0.051445995 * blue;
         let m = 0.2119035 * red + 0.6806995 * green + 0.10739696 * blue;
         let s = 0.08830246 * red + 0.28171885 * green + 0.6299787 * blue;
-        let l_ = ops::cbrt(l);
-        let m_ = ops::cbrt(m);
-        let s_ = ops::cbrt(s);
+        let l_ = libm_cbrtf(l);
+        let m_ = libm_cbrtf(m);
+        let s_ = libm_cbrtf(s);
         let l = 0.21045426 * l_ + 0.7936178 * m_ - 0.004072047 * s_;
         let a = 1.9779985 * l_ - 2.4285922 * m_ + 0.4505937 * s_;
         let b = 0.025904037 * l_ + 0.78277177 * m_ - 0.80867577 * s_;

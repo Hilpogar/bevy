@@ -1,48 +1,56 @@
-use bevy_app::{Plugin, PreUpdate};
+use alloc::sync::Arc;
+use bevy_app::{Plugin, PreUpdate, Propagate};
 use bevy_camera::visibility::Visibility;
-use bevy_color::{Alpha, Srgba};
+use bevy_color::Srgba;
 use bevy_ecs::{
     change_detection::DetectChanges,
+    component::Component,
     entity::Entity,
     hierarchy::Children,
     lifecycle::RemovedComponents,
     observer::On,
     query::{Added, Changed, Has, Or, With},
+    reflect::ReflectComponent,
     schedule::IntoScheduleConfigs,
     system::{Commands, Query, Res, ResMut},
 };
-use bevy_log::warn;
-use bevy_picking::{hover::Hovered, PickingSystems};
+use bevy_log::{info, warn};
+use bevy_picking::{cursor::EntityCursor, hover::Hovered, PickingSystems};
+use bevy_reflect::std_traits::ReflectDefault;
+use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
-use bevy_text::FontWeight;
+use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    px, AlignItems, AlignSelf, BoxShadow, Display, FlexDirection, GlobalZIndex,
+    px, AlignItems, AlignSelf, BoxShadow, Checked, Display, FlexDirection, GlobalZIndex,
     InteractionDisabled, JustifyContent, Node, OverrideClip, PositionType, Pressed, UiRect,
 };
 use bevy_ui_widgets::{
     popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
-    ActivateOnPress, MenuAction, MenuButton, MenuEvent, MenuFocusState, MenuItem, MenuPopup,
+    ActivateOnPress, MenuAction, MenuButton, MenuEvent, MenuFocusState, MenuItem, MenuItemCheckbox,
+    MenuPopup,
 };
 
 use crate::{
     constants::{fonts, icons, size},
-    controls::{ButtonVariant, FeathersButton},
-    cursor::EntityCursor,
+    controls::{check_mark, ButtonVariant, FeathersButton, FeathersToolButton},
     display::icon,
     font_styles::InheritableFont,
     rounded_corners::RoundedCorners,
-    theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
+    theme::{
+        InheritableThemeTextColor, SurfaceLevel, ThemeBackgroundColor, ThemeBorderColor,
+        ThemeContext,
+    },
     tokens,
 };
 use bevy_input_focus::{
-    tab_navigation::{NavAction, TabIndex},
-    FocusCause, InputFocus, InputFocusVisible,
+    tab_navigation::NavAction, FocusCause, InputFocus, InputFocusSystems, InputFocusVisible,
 };
 
 /// Top-level menu container. This wraps the menu button and provides an anchor for the popover.
 ///
 /// This is spawnable by inheriting it as a "scene component".
-#[derive(SceneComponent, Clone, Default)]
+#[derive(SceneComponent, Clone, Default, Reflect)]
+#[reflect(Component, Default, Clone)]
 pub struct FeathersMenu;
 
 impl FeathersMenu {
@@ -77,7 +85,7 @@ fn on_menu_event(
                 if q_popovers.contains(*child) {
                     commands
                         .entity(*child)
-                        .insert((Visibility::Visible, MenuFocusState::Opening(nav)));
+                        .try_insert((Visibility::Visible, MenuFocusState::Opening(nav)));
                     return;
                 }
             }
@@ -91,9 +99,9 @@ fn on_menu_event(
                 if let Ok(visibility) = q_popovers.get(*child) {
                     ev.propagate(false);
                     if visibility == Visibility::Visible {
-                        commands.entity(*child).insert(Visibility::Hidden);
+                        commands.entity(*child).try_insert(Visibility::Hidden);
                     } else {
-                        commands.entity(*child).insert((
+                        commands.entity(*child).try_insert((
                             Visibility::Visible,
                             MenuFocusState::Opening(NavAction::First),
                         ));
@@ -103,18 +111,132 @@ fn on_menu_event(
             }
             warn!("Menu popup not found");
         }
-        MenuAction::CloseAll => {
+        MenuAction::CloseAll | MenuAction::CloseSubmenu => {
             let Ok(children) = q_menu_children.get(ev.source) else {
                 return;
             };
             for child in children.iter() {
                 if q_popovers.contains(*child) {
                     ev.propagate(false);
-                    commands.entity(*child).insert(Visibility::Hidden);
+                    commands.entity(*child).try_insert(Visibility::Hidden);
                 }
             }
         }
         MenuAction::FocusRoot => {
+            let Ok(children) = q_menu_children.get(ev.source) else {
+                return;
+            };
+            for child in children.iter() {
+                if q_buttons.contains(*child) {
+                    ev.propagate(false);
+                    focus.set(*child, FocusCause::Navigated);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Top-level menu container. This wraps the menu button and provides an anchor for the popover.
+/// This is slightly different from the normal [`FeathersMenu`] in that it dynamically spawns
+/// the menu popup when the menu is shown and despawns it when it is closed, instead of simply
+/// hiding the popup. This is the recommended approach for popups which are large, expensive to
+/// keep around, or whose items are dynamically generated.
+///
+/// The popup function should return a scene whose root entity is a [`FeathersMenuPopup`].
+#[derive(SceneComponent, Clone)]
+pub struct FeathersLazyMenu {
+    /// Callback which constructs the popup
+    pub popup: Arc<dyn Fn() -> Box<dyn Scene> + Sync + Send>,
+}
+
+impl Default for FeathersLazyMenu {
+    fn default() -> Self {
+        Self {
+            popup: Arc::new(|| {
+                warn!("Menu content not specified");
+                Box::new(bsn! {})
+            }),
+        }
+    }
+}
+
+impl FeathersLazyMenu {
+    fn scene() -> impl Scene {
+        bsn! {
+            Node {
+                height: size::ROW_HEIGHT,
+                justify_content: JustifyContent::Stretch,
+                align_items: AlignItems::Stretch,
+            }
+            FeathersMenu
+            on(on_lazy_menu_event)
+        }
+    }
+}
+
+fn on_lazy_menu_event(
+    mut ev: On<MenuEvent>,
+    q_menu_lazy: Query<&FeathersLazyMenu>,
+    q_menu_children: Query<&Children>,
+    q_popovers: Query<(), With<FeathersMenuPopup>>,
+    q_buttons: Query<(), With<FeathersMenuButton>>,
+    mut commands: Commands,
+    mut focus: ResMut<InputFocus>,
+) {
+    match ev.event().action {
+        MenuAction::Open(nav) => {
+            let Ok(FeathersLazyMenu { popup }) = q_menu_lazy.get(ev.source) else {
+                return;
+            };
+            ev.propagate(false);
+            commands
+                .entity(ev.source)
+                .queue_spawn_related_scenes::<Children>(bsn! {
+                    @popup()
+                    MenuFocusState::Opening(nav)
+                    Visibility::Visible
+                });
+        }
+        MenuAction::Toggle => {
+            let Ok(FeathersLazyMenu { popup }) = q_menu_lazy.get(ev.source) else {
+                return;
+            };
+            let Ok(children) = q_menu_children.get(ev.source) else {
+                return;
+            };
+            let mut menu_open = false;
+            for child in children.iter() {
+                if q_popovers.contains(*child) {
+                    ev.propagate(false);
+                    menu_open = true;
+                    commands.entity(*child).despawn();
+                }
+            }
+
+            if !menu_open {
+                commands
+                    .entity(ev.source)
+                    .queue_spawn_related_scenes::<Children>(bsn! {
+                        @popup()
+                        MenuFocusState::Opening(NavAction::First)
+                        Visibility::Visible
+                    });
+            }
+        }
+        MenuAction::CloseAll | MenuAction::CloseSubmenu => {
+            let Ok(children) = q_menu_children.get(ev.source) else {
+                return;
+            };
+            for child in children.iter() {
+                if q_popovers.contains(*child) {
+                    ev.propagate(false);
+                    commands.entity(*child).despawn();
+                }
+            }
+        }
+        MenuAction::FocusRoot => {
+            info!("FocusRoot");
             let Ok(children) = q_menu_children.get(ev.source) else {
                 return;
             };
@@ -134,6 +256,8 @@ fn on_menu_event(
 /// This is spawnable by inheriting it as a "scene component" with optional [`FeathersMenuButtonProps`].
 #[derive(SceneComponent, Default, Clone)]
 #[scene(FeathersMenuButtonProps)]
+#[derive(Reflect)]
+#[reflect(Component, Default, Clone)]
 pub struct FeathersMenuButton;
 
 /// Props used to construct a [`FeathersMenuButton`] scene.
@@ -149,7 +273,7 @@ pub struct FeathersMenuButtonProps {
 impl Default for FeathersMenuButtonProps {
     fn default() -> Self {
         Self {
-            caption: Box::new(bsn_list!()),
+            caption: Box::new(bsn_list! {}),
             corners: Default::default(),
             arrow: true,
         }
@@ -158,7 +282,7 @@ impl Default for FeathersMenuButtonProps {
 impl FeathersMenuButton {
     fn scene(props: FeathersMenuButtonProps) -> impl Scene {
         bsn! {
-            :FeathersButton {
+            @FeathersButton {
                 @caption: {props.caption},
                 @variant: ButtonVariant::Normal,
                 @corners: {props.corners},
@@ -169,16 +293,48 @@ impl FeathersMenuButton {
             // Additional children for menu chevron
             Children [
                 {
-                    if props.arrow {
-                        Box::new(bsn_list!(
-                            Node {
-                                flex_grow: 1.0,
-                            },
-                            :icon(icons::CHEVRON_DOWN),
-                        )) as Box<dyn SceneList>
-                    } else {
-                        Box::new(bsn_list!()) as Box<dyn SceneList>
-                    }
+                    props.arrow.then(|| bsn_list! {
+                        Node {
+                            flex_grow: 1.0,
+                        }
+                        --
+                        @icon(icons::CHEVRON_DOWN)
+                    })
+                }
+            ]
+        }
+    }
+}
+
+/// A menu button widget with the tool button form factor. This produces a button that has a
+/// dropdown arrow.
+///
+/// This is spawnable by inheriting it as a "scene component" with optional [`FeathersMenuButtonProps`].
+#[derive(SceneComponent, Default, Clone)]
+#[scene(FeathersMenuButtonProps)]
+#[derive(Reflect)]
+#[reflect(Component, Default, Clone)]
+pub struct FeathersMenuToolButton;
+
+impl FeathersMenuToolButton {
+    fn scene(props: FeathersMenuButtonProps) -> impl Scene {
+        bsn! {
+            @FeathersToolButton {
+                @caption: {props.caption},
+                @variant: ButtonVariant::Normal,
+                @corners: {props.corners},
+            }
+            ActivateOnPress
+            MenuButton
+            FeathersMenuButton
+            // Additional children for menu chevron
+            Children [
+                {
+                    props.arrow.then(|| bsn_list! {
+                        Node { min_width: px(2) }
+                        --
+                        @icon(icons::CHEVRON_DOWN)
+                    })
                 }
             ]
         }
@@ -186,7 +342,8 @@ impl FeathersMenuButton {
 }
 
 /// A menu popup widget.
-#[derive(SceneComponent, Default, Clone)]
+#[derive(SceneComponent, Default, Clone, Reflect)]
+#[reflect(Component, Default, Clone)]
 pub struct FeathersMenuPopup;
 
 impl FeathersMenuPopup {
@@ -207,6 +364,7 @@ impl FeathersMenuPopup {
             Visibility::Hidden
             ThemeBackgroundColor(tokens::MENU_BG)
             ThemeBorderColor(tokens::MENU_BORDER)
+            Propagate::<ThemeContext>(ThemeContext(SurfaceLevel::Floating))
             BoxShadow::new(
                 Srgba::BLACK.with_alpha(0.9).into(),
                 px(0),
@@ -216,7 +374,7 @@ impl FeathersMenuPopup {
             )
             GlobalZIndex(100)
             Popover {
-                positions: {vec![
+                positions: vec![
                     PopoverPlacement {
                         side: PopoverSide::Bottom,
                         align: PopoverAlign::Start,
@@ -227,7 +385,7 @@ impl FeathersMenuPopup {
                         align: PopoverAlign::Start,
                         gap: 2.0,
                     },
-                ]},
+                ],
                 window_margin: 10.0,
             }
             OverrideClip
@@ -240,6 +398,8 @@ impl FeathersMenuPopup {
 /// This is spawnable by inheriting it as a "scene component" with optional [`FeathersMenuItemProps`].
 #[derive(SceneComponent, Default, Clone)]
 #[scene(FeathersMenuItemProps)]
+#[derive(Reflect)]
+#[reflect(Component, Default, Clone)]
 pub struct FeathersMenuItem;
 
 /// Props used to construct a [`FeathersMenuItem`] scene.
@@ -251,7 +411,7 @@ pub struct FeathersMenuItemProps {
 impl Default for FeathersMenuItemProps {
     fn default() -> Self {
         Self {
-            caption: Box::new(bsn_list!()),
+            caption: Box::new(bsn_list! {}),
         }
     }
 }
@@ -270,11 +430,10 @@ impl FeathersMenuItem {
             MenuItem
             Hovered
             EntityCursor::System(bevy_window::SystemCursorIcon::Pointer)
-            TabIndex(0)
             ThemeBackgroundColor(tokens::MENU_BG) // Same as menu
             InheritableThemeTextColor(tokens::MENUITEM_TEXT)
             InheritableFont {
-                font: fonts::REGULAR,
+                font: FontSourceTemplate::Families(fonts::SANS),
                 font_size: size::MEDIUM_FONT,
                 weight: FontWeight::NORMAL,
             }
@@ -282,6 +441,91 @@ impl FeathersMenuItem {
                 {props.caption}
             ]
         }
+    }
+}
+
+/// A menu item that shows a check mark while it has the [`Checked`] component.
+///
+/// This is spawnable by inheriting it as a "scene component" with optional [`FeathersMenuItemProps`].
+#[derive(SceneComponent, Default, Clone)]
+#[scene(FeathersMenuItemProps)]
+#[derive(Reflect)]
+#[reflect(Component, Default, Clone)]
+pub struct FeathersMenuItemCheckbox;
+
+impl FeathersMenuItemCheckbox {
+    fn scene(props: FeathersMenuItemProps) -> impl Scene {
+        bsn! {
+            @FeathersMenuItem
+            Node { column_gap: px(4) }
+            MenuItemCheckbox
+            FeathersMenuItemCheckbox
+            Children [
+                Node {
+                    width: size::CHECKBOX_SIZE,
+                    height: size::CHECKBOX_SIZE,
+                    border: px(2),
+                    flex_shrink: 0.,
+                }
+                Children [
+                    @check_mark()
+                    MenuItemCheckMark
+                    Visibility::Hidden
+                ]
+                --
+                {props.caption}
+            ]
+        }
+    }
+}
+
+/// Marker for the check mark of a [`FeathersMenuItemCheckbox`]
+#[derive(Component, Default, Clone, Reflect)]
+#[reflect(Component, Clone, Default)]
+struct MenuItemCheckMark;
+
+fn update_menuitem_check_marks(
+    q_items: Query<(Has<Checked>, Has<InteractionDisabled>), With<FeathersMenuItemCheckbox>>,
+    q_changed: Query<
+        Entity,
+        (
+            With<FeathersMenuItemCheckbox>,
+            Or<(Added<Checked>, Added<InteractionDisabled>)>,
+        ),
+    >,
+    mut removed_checked: RemovedComponents<Checked>,
+    mut removed_disabled: RemovedComponents<InteractionDisabled>,
+    q_children: Query<&Children>,
+    q_mark: Query<&ThemeBorderColor, With<MenuItemCheckMark>>,
+    mut commands: Commands,
+) {
+    for item_ent in q_changed
+        .iter()
+        .chain(removed_checked.read())
+        .chain(removed_disabled.read())
+    {
+        let Ok((checked, disabled)) = q_items.get(item_ent) else {
+            continue;
+        };
+        let Some((mark_ent, mark_color)) = q_children
+            .iter_descendants(item_ent)
+            .find_map(|ent| q_mark.get(ent).ok().map(|color| (ent, color)))
+        else {
+            continue;
+        };
+        let mark_token = match disabled {
+            true => tokens::CHECKBOX_MARK_DISABLED,
+            false => tokens::CHECKBOX_MARK,
+        };
+        if mark_color.0 != mark_token {
+            commands
+                .entity(mark_ent)
+                .insert(ThemeBorderColor(mark_token));
+        }
+        commands.entity(mark_ent).insert(match checked {
+            true => Visibility::Inherited,
+            false => Visibility::Hidden,
+        });
     }
 }
 
@@ -403,7 +647,7 @@ fn set_menuitem_colors(
         (true, _, _) => tokens::MENUITEM_BG_FOCUSED,
         (false, true, _) => tokens::MENUITEM_BG_PRESSED,
         (false, false, true) => tokens::MENUITEM_BG_HOVER,
-        (false, false, false) => tokens::MENU_BG,
+        (false, false, false) => tokens::MENUITEM_BG,
     };
 
     let font_color_token = match disabled {
@@ -427,7 +671,8 @@ fn set_menuitem_colors(
 }
 
 /// A decorative divider between menu items
-#[derive(SceneComponent, Default, Clone)]
+#[derive(SceneComponent, Default, Clone, Reflect)]
+#[reflect(Component, Default, Clone)]
 pub struct FeathersMenuDivider;
 
 impl FeathersMenuDivider {
@@ -455,8 +700,128 @@ impl Plugin for MenuPlugin {
                 update_menuitem_styles,
                 update_menuitem_styles_remove,
                 update_menuitem_styles_focus_changed,
+                update_menuitem_check_marks,
             )
-                .in_set(PickingSystems::Last),
+                .in_set(PickingSystems::Last)
+                // After Dispatch systems so that these systems use the most updated `InputFocus`.
+                .after(InputFocusSystems::Dispatch),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_app::{App, TaskPoolPlugin};
+    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_ecs::{hierarchy::ChildOf, system::RunSystemOnce, world::World};
+    use bevy_scene::{ScenePlugin, WorldSceneExt};
+
+    #[test]
+    fn close_all_ignores_popup_despawned_during_menu_event() {
+        fn despawn_menu(ev: On<MenuEvent>, mut commands: Commands) {
+            commands.entity(ev.source).try_despawn();
+        }
+
+        let mut world = World::new();
+        world.init_resource::<InputFocus>();
+
+        let menu = world.spawn_empty().id();
+        world.spawn((ChildOf(menu), FeathersMenuPopup, Visibility::Visible));
+
+        world.entity_mut(menu).observe(despawn_menu);
+        world.entity_mut(menu).observe(on_menu_event);
+
+        world
+            .run_system_once(move |mut commands: Commands| {
+                commands.trigger(MenuEvent {
+                    source: menu,
+                    action: MenuAction::CloseAll,
+                });
+            })
+            .unwrap();
+    }
+
+    fn scene_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+            bevy_ui::UiPlugin,
+            bevy_ui_widgets::MenuPlugin,
+        ));
+        app.init_asset::<bevy_text::Font>();
+        app
+    }
+
+    fn mark_visibility(app: &mut App, item: Entity) -> Visibility {
+        app.world_mut()
+            .run_system_once(update_menuitem_check_marks)
+            .unwrap();
+        let world = app.world_mut();
+        let mark = world
+            .query_filtered::<Entity, With<MenuItemCheckMark>>()
+            .iter(world)
+            .find(|mark| {
+                world
+                    .entity(*mark)
+                    .get::<ChildOf>()
+                    .and_then(|parent| world.entity(parent.parent()).get::<ChildOf>())
+                    .is_some_and(|parent| parent.parent() == item)
+            })
+            .unwrap();
+        *world.entity(mark).get::<Visibility>().unwrap()
+    }
+
+    #[test]
+    fn check_mark_is_visible_only_while_checked() {
+        let mut app = scene_app();
+        let checked = app
+            .world_mut()
+            .spawn_scene(bsn! { @FeathersMenuItemCheckbox Checked })
+            .unwrap()
+            .id();
+        let unchecked = app
+            .world_mut()
+            .spawn_scene(bsn! { @FeathersMenuItemCheckbox })
+            .unwrap()
+            .id();
+
+        assert_eq!(mark_visibility(&mut app, checked), Visibility::Inherited);
+        assert_eq!(mark_visibility(&mut app, unchecked), Visibility::Hidden);
+
+        app.world_mut().entity_mut(checked).remove::<Checked>();
+        app.world_mut().entity_mut(unchecked).insert(Checked);
+        assert_eq!(mark_visibility(&mut app, checked), Visibility::Hidden);
+        assert_eq!(mark_visibility(&mut app, unchecked), Visibility::Inherited);
+    }
+
+    #[test]
+    fn checkbox_item_scene_exposes_role_and_toggled_state() {
+        let mut app = scene_app();
+        let unchecked = app
+            .world_mut()
+            .spawn_scene(bsn! { @FeathersMenuItemCheckbox })
+            .unwrap()
+            .id();
+        let checked = app
+            .world_mut()
+            .spawn_scene(bsn! { @FeathersMenuItemCheckbox Checked })
+            .unwrap()
+            .id();
+
+        for (item, toggled) in [
+            (unchecked, accesskit::Toggled::False),
+            (checked, accesskit::Toggled::True),
+        ] {
+            let node = app
+                .world()
+                .entity(item)
+                .get::<bevy_a11y::AccessibilityNode>()
+                .unwrap();
+            assert_eq!(node.role(), accesskit::Role::MenuItemCheckBox);
+            assert_eq!(node.toggled(), Some(toggled));
+        }
     }
 }

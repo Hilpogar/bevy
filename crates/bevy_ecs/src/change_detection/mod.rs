@@ -25,17 +25,23 @@ pub const CHECK_TICK_THRESHOLD: u32 = 518_400_000;
 /// Changes stop being detected once they become this old.
 pub const MAX_CHANGE_AGE: u32 = u32::MAX - (2 * CHECK_TICK_THRESHOLD - 1);
 
+/// The maximum summary tick age that preserves unambiguous tick ordering until the next `check_tick` scan.
+///
+/// Unlike regular change ticks, summary ticks must remain within half of the `u32` range to distinguish
+/// older ticks from newer ones across wraparound.
+pub(crate) const MAX_SUMMARY_AGE: u32 = u32::MAX / 2 - (2 * CHECK_TICK_THRESHOLD - 1);
+
 #[cfg(test)]
 mod tests {
     use bevy_ecs_macros::Resource;
     use bevy_ptr::PtrMut;
-    use bevy_reflect::{FromType, ReflectFromPtr};
+    use bevy_reflect::{CreateTypeData, ReflectFromPtr};
     use core::ops::{Deref, DerefMut};
 
     use crate::{
         change_detection::{
-            ComponentTicks, ComponentTicksMut, MaybeLocation, Mut, NonSendMut, Ref, ResMut, Tick,
-            CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE,
+            AtomicSummaryTick, ComponentTicks, ComponentTicksMut, MaybeLocation, Mut, NonSendMut,
+            Ref, ResMut, Tick, CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE,
         },
         component::Component,
         system::{IntoSystem, Single, System},
@@ -43,6 +49,15 @@ mod tests {
     };
 
     use super::{DetectChanges, DetectChangesMut, MutUntyped};
+
+    /// Creates a summary tick initialized to `this_run`.
+    fn atomic_summary_tick(this_run: Tick) -> AtomicSummaryTick {
+        let mut summary_tick = AtomicSummaryTick::new(this_run);
+
+        // `AtomicSummaryTick::new` starts at the oldest valid tick, so advance the summary to `this_run`.
+        summary_tick.update_max(this_run);
+        summary_tick
+    }
 
     #[derive(Component, PartialEq)]
     struct C;
@@ -155,12 +170,15 @@ mod tests {
             changed: Tick::new(2),
         };
         let mut caller = MaybeLocation::caller();
+        let this_run = Tick::new(4);
+        let summary_tick = atomic_summary_tick(this_run);
         let ticks = ComponentTicksMut {
             added: &mut component_ticks.added,
             changed: &mut component_ticks.changed,
             changed_by: caller.as_mut(),
             last_run: Tick::new(3),
-            this_run: Tick::new(4),
+            this_run,
+            summary_tick: Some(&summary_tick),
         };
         let mut res = R {};
 
@@ -184,13 +202,16 @@ mod tests {
         };
         let mut res = R {};
         let mut caller = MaybeLocation::caller();
+        let this_run = Tick::new(4);
+        let summary_tick = atomic_summary_tick(this_run);
 
         let val = Mut::new(
             &mut res,
             &mut component_ticks.added,
             &mut component_ticks.changed,
+            Some(&summary_tick),
             Tick::new(2), // last_run
-            Tick::new(4), // this_run
+            this_run,
             caller.as_mut(),
         );
 
@@ -205,12 +226,15 @@ mod tests {
             changed: Tick::new(2),
         };
         let mut caller = MaybeLocation::caller();
+        let this_run = Tick::new(4);
+        let summary_tick = atomic_summary_tick(this_run);
         let ticks = ComponentTicksMut {
             added: &mut component_ticks.added,
             changed: &mut component_ticks.changed,
             changed_by: caller.as_mut(),
             last_run: Tick::new(3),
-            this_run: Tick::new(4),
+            this_run,
+            summary_tick: Some(&summary_tick),
         };
         let mut res = R {};
 
@@ -238,12 +262,14 @@ mod tests {
             changed: Tick::new(2),
         };
         let mut caller = MaybeLocation::caller();
+        let summary_tick = atomic_summary_tick(this_run);
         let ticks = ComponentTicksMut {
             added: &mut component_ticks.added,
             changed: &mut component_ticks.changed,
             changed_by: caller.as_mut(),
             last_run,
             this_run,
+            summary_tick: Some(&summary_tick),
         };
 
         let mut outer = Outer(0);
@@ -326,12 +352,14 @@ mod tests {
             changed: Tick::new(2),
         };
         let mut caller = MaybeLocation::caller();
+        let summary_tick = atomic_summary_tick(this_run);
         let ticks = ComponentTicksMut {
             added: &mut component_ticks.added,
             changed: &mut component_ticks.changed,
             changed_by: caller.as_mut(),
             last_run,
             this_run,
+            summary_tick: Some(&summary_tick),
         };
 
         let mut value: i32 = 5;
@@ -341,11 +369,11 @@ mod tests {
             ticks,
         };
 
-        let reflect_from_ptr = <ReflectFromPtr as FromType<i32>>::from_type();
+        let reflect_from_ptr = <ReflectFromPtr as CreateTypeData<i32>>::create_type_data(());
 
         let mut new = value.map_unchanged(|ptr| {
             // SAFETY: The underlying type of `ptr` matches `reflect_from_ptr`.
-            unsafe { reflect_from_ptr.as_reflect_mut(ptr) }
+            unsafe { reflect_from_ptr.ptr_as_reflect_mut(ptr) }
         });
 
         assert!(!new.is_changed());
@@ -362,12 +390,15 @@ mod tests {
             changed: Tick::new(2),
         };
         let mut caller = MaybeLocation::caller();
+        let this_run = Tick::new(4);
+        let summary_tick = atomic_summary_tick(this_run);
         let ticks = ComponentTicksMut {
             added: &mut component_ticks.added,
             changed: &mut component_ticks.changed,
             changed_by: caller.as_mut(),
             last_run: Tick::new(3),
-            this_run: Tick::new(4),
+            this_run,
+            summary_tick: Some(&summary_tick),
         };
         let mut c = C {};
 

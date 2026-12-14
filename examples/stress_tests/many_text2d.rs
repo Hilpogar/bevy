@@ -44,6 +44,10 @@ struct Args {
     #[argh(switch)]
     recompute: bool,
 
+    /// whether to enable TrueType hinting.
+    #[argh(switch)]
+    hinting: bool,
+
     /// whether to disable all frustum culling.
     #[argh(switch)]
     no_frustum_culling: bool,
@@ -63,9 +67,9 @@ impl FromWorld for FontHandle {
 
 fn main() {
     // `from_env` panics on the web
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args = Args::from_args(&[], &[]).unwrap();
 
     let mut app = App::new();
@@ -120,6 +124,11 @@ fn setup(mut commands: Commands, font: Res<FontHandle>, args: Res<Args>) {
 
     // Builds and spawns the `Text2d`s, distributing them in a way that ensures a
     // good distribution of on-screen and off-screen entities.
+    let hinting = if args.hinting {
+        FontHinting::Enabled
+    } else {
+        FontHinting::Disabled
+    };
     let mut text2ds = vec![];
     for y in -half_y..half_y {
         for x in -half_x..half_x {
@@ -138,6 +147,7 @@ fn setup(mut commands: Commands, font: Res<FontHandle>, args: Res<Args>) {
                 } else {
                     Justify::Left
                 }),
+                hinting,
                 Transform {
                     translation,
                     rotation,

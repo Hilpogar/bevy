@@ -7,7 +7,7 @@ use crate::{
 use alloc::borrow::Cow;
 use bevy_ecs::world::World;
 use bevy_image::{CompressedImageFormatSupport, CompressedImageFormats};
-use bevy_window::RawHandleWrapperHolder;
+use bevy_window::{DisplayHandleResource, RawHandleWrapperHolder};
 
 use wgpu::MemoryBudgetThresholds;
 pub use wgpu::{
@@ -71,11 +71,11 @@ impl Default for WgpuSettings {
     fn default() -> Self {
         let default_backends = if cfg!(all(
             feature = "webgl",
-            target_arch = "wasm32",
+            target_family = "wasm",
             not(feature = "webgpu")
         )) {
             Backends::GL
-        } else if cfg!(all(feature = "webgpu", target_arch = "wasm32")) {
+        } else if cfg!(all(feature = "webgpu", target_family = "wasm")) {
             Backends::BROWSER_WEBGPU
         } else {
             Backends::all()
@@ -90,7 +90,7 @@ impl Default for WgpuSettings {
 
         let limits = if cfg!(all(
             feature = "webgl",
-            target_arch = "wasm32",
+            target_family = "wasm",
             not(feature = "webgpu")
         )) || matches!(priority, WgpuSettingsPriority::WebGL2)
         {
@@ -129,7 +129,18 @@ impl Default for WgpuSettings {
 
         let mut instance_flags = InstanceFlags::default();
         #[cfg(not(debug_assertions))]
+        {
+            // wgpu executes additional necessary logic during validation passes for the DX12 backend,
+            // so the `VALIDATION_INDIRECT_CALL` flag should stay for DX12.
+            if !backends.is_some_and(|backends| backends.contains(Backends::DX12)) {
+                // Removing this flag improves performance.
+                instance_flags.remove(InstanceFlags::VALIDATION_INDIRECT_CALL);
+            }
+        }
+        #[cfg(all(not(debug_assertions), feature = "raw_vulkan_init"))]
+        // intending to use vulkan even if backends may contain DX12
         instance_flags.remove(InstanceFlags::VALIDATION_INDIRECT_CALL);
+
         instance_flags = instance_flags.with_env();
 
         Self {
@@ -197,7 +208,6 @@ impl RenderResources {
         render_world.insert_resource(instance);
         render_world.insert_resource(PipelineCache::new(
             device.clone(),
-            render_adapter.clone(),
             synchronous_pipeline_compilation,
         ));
         render_world.insert_resource(DeviceErrorHandler::new(&device));
@@ -211,7 +221,7 @@ impl RenderResources {
 /// An enum describing how the renderer will initialize resources. This is used when creating the [`RenderPlugin`](crate::RenderPlugin).
 pub enum RenderCreation {
     /// Allows renderer resource initialization to happen outside of the rendering plugin.
-    Manual(RenderResources),
+    Manual(Box<RenderResources>),
     /// Lets the rendering plugin create resources itself.
     Automatic(Box<WgpuSettings>),
 }
@@ -249,12 +259,13 @@ impl RenderCreation {
         &self,
         future_resources: FutureRenderResources,
         primary_window: Option<RawHandleWrapperHolder>,
+        display: Option<DisplayHandleResource>,
         #[cfg(feature = "raw_vulkan_init")]
         raw_vulkan_init_settings: renderer::raw_vulkan_init::RawVulkanInitSettings,
     ) -> bool {
         match self {
             RenderCreation::Manual(resources) => {
-                *future_resources.lock().unwrap() = Some(resources.clone());
+                *future_resources.lock().unwrap() = Some(*resources.clone());
             }
             RenderCreation::Automatic(render_creation) => {
                 let Some(backends) = render_creation.backends else {
@@ -266,6 +277,7 @@ impl RenderCreation {
                     let render_resources = renderer::initialize_renderer(
                         backends,
                         primary_window,
+                        display,
                         &settings,
                         #[cfg(feature = "raw_vulkan_init")]
                         raw_vulkan_init_settings,
@@ -276,12 +288,12 @@ impl RenderCreation {
                 };
 
                 // In wasm, spawn a task and detach it for execution
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(target_family = "wasm")]
                 bevy_tasks::IoTaskPool::get()
                     .spawn_local(async_renderer)
                     .detach();
                 // Otherwise, just block for it to complete
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(target_family = "wasm"))]
                 bevy_tasks::block_on(async_renderer);
             }
         }
@@ -291,7 +303,7 @@ impl RenderCreation {
 
 impl From<RenderResources> for RenderCreation {
     fn from(value: RenderResources) -> Self {
-        Self::Manual(value)
+        Self::Manual(Box::new(value))
     }
 }
 

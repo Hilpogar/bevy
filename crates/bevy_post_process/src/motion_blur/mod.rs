@@ -8,7 +8,7 @@ use crate::{
 };
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
-use bevy_camera::{Camera, Camera3d};
+use bevy_camera::{Camera, Camera3d, TonemappingPass};
 use bevy_core_pipeline::{
     prepass::{MotionVectorPrepass, ViewPrepassTextures},
     schedule::{Core3d, Core3dSystems},
@@ -33,7 +33,7 @@ use bevy_render::{
     },
     renderer::{RenderContext, ViewQuery},
     sync_component::SyncComponent,
-    view::{prepare_view_targets, Msaa, ViewDepthTexture, ViewTarget},
+    view::{prepare_view_targets, Msaa, ViewDepthStencilTexture, ViewTarget},
     GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
 
@@ -72,7 +72,7 @@ pub mod pipeline;
 /// ````
 #[derive(Reflect, Component, Clone)]
 #[reflect(Component, Default, Clone)]
-#[require(MotionVectorPrepass)]
+#[require(MotionVectorPrepass, TonemappingPass)]
 pub struct MotionBlur {
     /// The strength of motion blur from `0.0` to `1.0`.
     ///
@@ -115,11 +115,11 @@ impl Default for MotionBlur {
     }
 }
 
-impl SyncComponent for MotionBlur {
+impl SyncComponent<RenderApp> for MotionBlur {
     type Target = MotionBlurUniform;
 }
 
-impl ExtractComponent for MotionBlur {
+impl ExtractComponent<RenderApp> for MotionBlur {
     type QueryData = &'static Self;
     type QueryFilter = With<Camera>;
     type Out = MotionBlurUniform;
@@ -128,7 +128,7 @@ impl ExtractComponent for MotionBlur {
         Some(MotionBlurUniform {
             shutter_angle: item.shutter_angle,
             samples: item.samples,
-            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+            #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
             _webgl2_padding: Default::default(),
         })
     }
@@ -139,7 +139,7 @@ impl ExtractComponent for MotionBlur {
 pub struct MotionBlurUniform {
     shutter_angle: f32,
     samples: u32,
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     // WebGL2 structs must be 16 byte aligned.
     _webgl2_padding: bevy_math::Vec2,
 }
@@ -149,7 +149,7 @@ pub struct MotionBlurUniform {
 pub struct MotionBlurPlugin;
 impl Plugin for MotionBlurPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "motion_blur.wgsl");
+        embedded_asset!(app, "motion_blur.wesl");
 
         app.add_plugins((
             ExtractComponentPlugin::<MotionBlur>::default(),
@@ -186,7 +186,7 @@ pub fn motion_blur(
         &ViewTarget,
         &MotionBlurPipelineId,
         &ViewPrepassTextures,
-        &ViewDepthTexture,
+        &ViewDepthStencilTexture,
         &MotionBlurUniform,
         &Msaa,
     )>,
@@ -198,7 +198,9 @@ pub fn motion_blur(
 ) {
     let (view_target, pipeline_id, prepass_textures, depth, motion_blur_uniform, msaa) =
         view.into_inner();
-
+    let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else {
+        return;
+    };
     if motion_blur_uniform.samples == 0 || motion_blur_uniform.shutter_angle <= 0.0 {
         return; // We can skip running motion blur in these cases.
     }
@@ -231,7 +233,7 @@ pub fn motion_blur(
         &BindGroupEntries::sequential((
             post_process.source,
             &prepass_motion_vectors_texture.texture.default_view,
-            depth.view(),
+            depth_view,
             &motion_blur_pipeline.sampler,
             settings_binding.clone(),
             globals_uniforms.clone(),

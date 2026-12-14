@@ -9,22 +9,32 @@ use bevy_ecs::{
     query::{With, Without},
     reflect::ReflectComponent,
     schedule::IntoScheduleConfigs,
-    system::{Query, Res},
+    system::{Query, Res, ResMut},
     template::FromTemplate,
 };
 use bevy_math::{Affine2, Vec2};
-use bevy_picking::events::{Cancel, Drag, DragEnd, DragStart, Pointer, Press};
+use bevy_picking::events::{
+    PointerCancel, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress,
+};
+use bevy_picking::hover::PointerCaptureMap;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
+#[cfg(feature = "serialize")]
+use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 use bevy_ui::{
-    prelude::BorderRect, ui_layout_system, BackgroundColor, BorderColor, BorderRadius,
-    ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, FocusPolicy, ScrollPosition,
-    UiGlobalTransform, UiRect, UiScale, UiSystems, UiTransform, Val, ZIndex,
+    prelude::BorderRect, BackgroundColor, BorderColor, BorderRadius, ComputedNode,
+    ComputedUiRenderTargetInfo, ComputedUiTargetCamera, ScrollPosition, UiGlobalTransform, UiRect,
+    UiScale, UiSystems, UiTransform, Val, ValContext, ZIndex,
 };
 
 /// Used to select the orientation of a scrollbar, slider, or other oriented control.
 // TODO: Move this to a more central place.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Reflect)]
 #[reflect(PartialEq, Clone, Default)]
+#[cfg_attr(
+    feature = "serialize",
+    derive(serde::Serialize, serde::Deserialize),
+    reflect(Serialize, Deserialize)
+)]
 pub enum ControlOrientation {
     /// Horizontal orientation (stretching from left to right)
     Horizontal,
@@ -74,7 +84,7 @@ pub struct Scrollbar {
 /// A `ScrollbarThumb` UI node does not have a `Node` component. It only has `Border` and `BorderRadius` styling properties.
 /// Its layout is handled after `ui_layout_system` in `update_scroll_thumb` so that its size and position can be set relative to the scrolling area's
 /// size and scroll position.
-#[derive(Component, FromTemplate, Debug, Default)]
+#[derive(Component, Clone, Debug, Default)]
 #[require(
     ScrollbarDragState,
     ComputedNode,
@@ -83,14 +93,13 @@ pub struct Scrollbar {
     UiTransform,
     BackgroundColor,
     BorderColor,
-    FocusPolicy::Block,
     Visibility,
     ZIndex
 )]
 #[derive(Reflect)]
 #[reflect(Component)]
 pub struct ScrollbarThumb {
-    /// Border radius of the scrollbar thumb, used to update [`ComputedNode::border_radius`] in [`UiSystems::Layout`].
+    /// Border radius of the scrollbar thumb, used to update [`ComputedNode::border_radius`] after [`UiSystems::Layout`].
     pub border_radius: BorderRadius,
     /// Thickness of the thumb node's border.
     ///
@@ -127,7 +136,7 @@ pub struct ScrollbarDragState {
 }
 
 fn scrollbar_on_pointer_down(
-    mut ev: On<Pointer<Press>>,
+    mut press: On<PointerPress>,
     q_thumb: Query<&ChildOf, With<ScrollbarThumb>>,
     mut q_scrollbar: Query<(
         &Scrollbar,
@@ -138,16 +147,17 @@ fn scrollbar_on_pointer_down(
     mut q_scroll_pos: Query<(&mut ScrollPosition, &ComputedNode), Without<Scrollbar>>,
     ui_scale: Res<UiScale>,
 ) {
-    if q_thumb.contains(ev.entity) {
+    if q_thumb.contains(press.entity) {
         // If they click on the thumb, do nothing. This will be handled by the drag event.
-        ev.propagate(false);
-    } else if let Ok((scrollbar, node, node_target, transform)) = q_scrollbar.get_mut(ev.entity) {
+        press.propagate(false);
+    } else if let Ok((scrollbar, node, node_target, transform)) = q_scrollbar.get_mut(press.entity)
+    {
         // If they click on the scrollbar track, page up or down.
-        ev.propagate(false);
+        press.propagate(false);
 
         let Some(normalized_pos) = node.normalize_point(
             *transform,
-            ev.event().pointer_location.position * node_target.scale_factor() / ui_scale.0,
+            press.pointer.position * node_target.scale_factor() / ui_scale.0,
         ) else {
             return;
         };
@@ -184,7 +194,8 @@ fn scrollbar_on_pointer_down(
 }
 
 fn scrollbar_on_drag_start(
-    mut ev: On<Pointer<DragStart>>,
+    mut ev: On<PointerDragStart>,
+    mut capture_map: ResMut<PointerCaptureMap>,
     mut q_thumb: Query<(&ChildOf, &mut ScrollbarDragState), With<ScrollbarThumb>>,
     q_scrollbar: Query<&Scrollbar>,
     q_scroll_area: Query<&ScrollPosition>,
@@ -199,12 +210,13 @@ fn scrollbar_on_drag_start(
                 ControlOrientation::Horizontal => scroll_area.x,
                 ControlOrientation::Vertical => scroll_area.y,
             };
+            capture_map.capture(ev.pointer.id, ev.entity, ev.hit.clone());
         }
     }
 }
 
 fn scrollbar_on_drag(
-    mut ev: On<Pointer<Drag>>,
+    mut ev: On<PointerDrag>,
     mut q_thumb: Query<(&ChildOf, &mut ScrollbarDragState), With<ScrollbarThumb>>,
     mut q_scrollbar: Query<(&ComputedNode, &Scrollbar)>,
     mut q_scroll_pos: Query<(&mut ScrollPosition, &ComputedNode), Without<Scrollbar>>,
@@ -246,19 +258,21 @@ fn scrollbar_on_drag(
 }
 
 fn scrollbar_on_drag_end(
-    mut ev: On<Pointer<DragEnd>>,
+    mut ev: On<PointerDragEnd>,
+    mut capture_map: ResMut<PointerCaptureMap>,
     mut q_thumb: Query<&mut ScrollbarDragState, With<ScrollbarThumb>>,
 ) {
     if let Ok(mut drag) = q_thumb.get_mut(ev.entity) {
         ev.propagate(false);
         if drag.dragging {
             drag.dragging = false;
+            capture_map.release(ev.pointer.id);
         }
     }
 }
 
 fn scrollbar_on_drag_cancel(
-    mut ev: On<Pointer<Cancel>>,
+    mut ev: On<PointerCancel>,
     mut q_thumb: Query<&mut ScrollbarDragState, With<ScrollbarThumb>>,
 ) {
     if let Ok(mut drag) = q_thumb.get_mut(ev.entity) {
@@ -387,23 +401,19 @@ pub(crate) fn update_scrollbar_thumb(
                 thumb_node.inverse_scale_factor = inverse_scale_factor;
             }
 
-            let border_radius = thumb.border_radius.resolve(
+            let context = ValContext::new(
                 target_info.scale_factor(),
-                thumb_physical_size,
                 target_info.physical_size().as_vec2(),
+                thumb_node.em_size,
+                thumb_node.rem_size,
             );
+            let border_radius = thumb.border_radius.resolve(&context, thumb_physical_size);
             if thumb_node.border_radius != border_radius {
                 thumb_node.border_radius = border_radius;
             }
 
-            let resolve_border_val = |val: Val| {
-                val.resolve(
-                    target_info.scale_factor(),
-                    thumb_physical_size.x,
-                    target_info.physical_size().as_vec2(),
-                )
-                .unwrap_or(0.)
-            };
+            let resolve_border_val =
+                |val: Val| val.resolve(&context, thumb_physical_size.x).unwrap_or(0.);
 
             let mut resolved_border = BorderRect {
                 min_inset: Vec2::new(
@@ -433,11 +443,7 @@ pub(crate) fn update_scrollbar_thumb(
             thumb_node.bypass_change_detection().border = resolved_border;
 
             let new_transform = scrollbar_transform.affine()
-                * thumb_transform.compute_affine(
-                    target_info.scale_factor(),
-                    thumb_physical_size,
-                    target_info.physical_size().as_vec2(),
-                )
+                * thumb_transform.compute_affine(&context, thumb_physical_size)
                 * Affine2::from_translation(thumb_center * target_info.scale_factor());
 
             if thumb_global_transform.affine() != new_transform {
@@ -460,8 +466,8 @@ impl Plugin for ScrollbarPlugin {
             .add_systems(
                 PostUpdate,
                 update_scrollbar_thumb
-                    .in_set(UiSystems::Layout)
-                    .after(ui_layout_system),
+                    .after(UiSystems::Layout)
+                    .before(UiSystems::Clipping),
             );
     }
 }

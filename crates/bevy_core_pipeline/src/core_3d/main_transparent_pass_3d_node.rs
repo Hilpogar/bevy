@@ -13,7 +13,7 @@ use bevy_render::{
     render_phase::ViewSortedRenderPhases,
     render_resource::{PipelineCache, RenderPassDescriptor, StoreOp},
     renderer::{RenderContext, ViewQuery},
-    view::{ExtractedView, ViewDepthTexture, ViewTarget},
+    view::{ExtractedView, ViewDepthStencilTexture, ViewTarget},
 };
 
 pub fn main_transparent_pass_3d(
@@ -22,7 +22,7 @@ pub fn main_transparent_pass_3d(
         &ExtractedCamera,
         &ExtractedView,
         &ViewTarget,
-        &ViewDepthTexture,
+        &ViewDepthStencilTexture,
         Option<&MainPassResolutionOverride>,
         Has<OrderIndependentTransparencySettings>,
         Option<&OitResolvePipelineId>,
@@ -101,7 +101,7 @@ pub fn main_transparent_pass_3d(
 
     // WebGL2 quirk: if ending with a render pass with a custom viewport, the viewport isn't
     // reset for the next render pass so add an empty render pass without a custom viewport
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     if camera.viewport.is_some() {
         #[cfg(feature = "trace")]
         let _reset_viewport_pass_3d = info_span!("reset_viewport_pass_3d").entered();

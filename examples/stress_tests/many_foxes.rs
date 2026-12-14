@@ -6,7 +6,9 @@ use std::{f32::consts::PI, time::Duration};
 use argh::FromArgs;
 use bevy::{
     diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin},
+    gltf::GltfPlugin,
     light::CascadeShadowConfigBuilder,
+    mesh::MeshCompressionArgs,
     post_process::motion_blur::MotionBlur,
     prelude::*,
     window::{PresentMode, WindowResolution},
@@ -28,6 +30,10 @@ struct Args {
     /// enable motion blur.
     #[argh(switch)]
     motion_blur: bool,
+
+    /// whether to enable mesh compression.
+    #[argh(switch)]
+    mesh_compression: bool,
 }
 
 #[derive(Resource)]
@@ -40,22 +46,32 @@ struct Foxes {
 
 fn main() {
     // `from_env` panics on the web
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args = Args::from_args(&[], &[]).unwrap();
 
     App::new()
         .add_plugins((
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "🦊🦊🦊 Many Foxes! 🦊🦊🦊".into(),
-                    present_mode: PresentMode::AutoNoVsync,
-                    resolution: WindowResolution::new(1920, 1080).with_scale_factor_override(1.0),
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "🦊🦊🦊 Many Foxes! 🦊🦊🦊".into(),
+                        present_mode: PresentMode::AutoNoVsync,
+                        resolution: WindowResolution::new(1920, 1080)
+                            .with_scale_factor_override(1.0),
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .set(GltfPlugin {
+                    mesh_compression: if args.mesh_compression {
+                        MeshCompressionArgs::regular()
+                    } else {
+                        MeshCompressionArgs::none()
+                    },
                     ..default()
                 }),
-                ..default()
-            }),
             FrameTimeDiagnosticsPlugin::default(),
             LogDiagnosticsPlugin::default(),
         ))
@@ -81,8 +97,8 @@ fn main() {
 
 #[derive(Resource)]
 struct Animations {
-    node_indices: Vec<AnimationNodeIndex>,
-    graph: Handle<AnimationGraph>,
+    node_indices: Vec<BlendNodeIndex>,
+    graph: Handle<BlendGraph>,
 }
 
 const RING_SPACING: f32 = 2.0;
@@ -113,7 +129,7 @@ fn setup(
     asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut animation_graphs: ResMut<Assets<AnimationGraph>>,
+    mut blend_graphs: ResMut<Assets<BlendGraph>>,
     foxes: Res<Foxes>,
     args: Res<Args>,
 ) {
@@ -125,13 +141,13 @@ fn setup(
         asset_server.load(GltfAssetLabel::Animation(1).from_asset("models/animated/Fox.glb")),
         asset_server.load(GltfAssetLabel::Animation(0).from_asset("models/animated/Fox.glb")),
     ];
-    let mut animation_graph = AnimationGraph::new();
-    let node_indices = animation_graph
-        .add_clips(animation_clips, 1.0, animation_graph.root)
+    let mut blend_graph = BlendGraph::new();
+    let node_indices = blend_graph
+        .add_clips(animation_clips, 1.0, blend_graph.root)
         .collect();
     commands.insert_resource(Animations {
         node_indices,
-        graph: animation_graphs.add(animation_graph),
+        graph: blend_graphs.add(blend_graph),
     });
 
     // Foxes
@@ -214,7 +230,7 @@ fn setup(
                 ..Default::default()
             },
             // MSAA and MotionBlur are not compatible on WebGL.
-            #[cfg(all(feature = "webgl2", target_arch = "wasm32", not(feature = "webgpu")))]
+            #[cfg(all(feature = "webgl2", target_family = "wasm", not(feature = "webgpu")))]
             Msaa::Off,
         ));
     }
@@ -263,7 +279,7 @@ fn setup_scene_once_loaded(
                 playing_animation.seek_to(scene_ready.entity.index_u32() as f32 / 10.0);
             }
             commands.entity(child).insert((
-                AnimationGraphHandle(animations.graph.clone()),
+                BlendGraphHandle(animations.graph.clone()),
                 AnimationTransitions::default(),
             ));
         }
@@ -294,7 +310,7 @@ fn keyboard_animation_control(
     mut foxes: ResMut<Foxes>,
 ) {
     if keyboard_input.just_pressed(KeyCode::Space) {
-        foxes.moving = !foxes.moving;
+        foxes.moving.toggle();
     }
 
     if keyboard_input.just_pressed(KeyCode::ArrowUp) {

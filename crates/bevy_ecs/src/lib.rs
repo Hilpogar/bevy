@@ -41,7 +41,6 @@ pub mod label;
 pub mod lifecycle;
 pub mod message;
 pub mod name;
-pub mod never;
 pub mod observer;
 pub mod query;
 #[cfg(feature = "bevy_reflect")]
@@ -57,6 +56,7 @@ pub mod traversal;
 pub mod world;
 
 pub use bevy_ptr as ptr;
+pub use bevy_utils as utils;
 
 #[cfg(feature = "hotpatching")]
 use message::Message;
@@ -74,8 +74,8 @@ pub mod prelude {
         children,
         component::Component,
         entity::{ContainsEntity, Entity, EntityMapper},
-        error::{BevyError, Result, ResultSeverityExt, Severity},
-        event::{EntityEvent, Event},
+        error::{BevyError, ContextExt, Result, ResultSeverityExt, Severity},
+        event::{EntityEvent, Event, EventPattern},
         hierarchy::{ChildOf, ChildSpawner, ChildSpawnerCommands, Children},
         lifecycle::{Add, Despawn, Discard, Insert, Remove, RemovedComponents},
         message::{
@@ -95,19 +95,16 @@ pub mod prelude {
         system::{
             Command, Commands, Deferred, EntityCommand, EntityCommands, If, In, InMut, InRef,
             IntoSystem, Local, NonSend, NonSendMut, ParamSet, Populated, Query, ReadOnlySystem,
-            Res, ResMut, Single, System, SystemIn, SystemInput, SystemParamBuilder,
+            Res, ResMut, Single, SkipIfAny, System, SystemIn, SystemInput, SystemParamBuilder,
             SystemParamFunction,
         },
         template::{template, FromTemplate, Template},
-        world::{
-            EntityMut, EntityRef, EntityWorldMut, FilteredResources, FilteredResourcesMut,
-            FromWorld, World,
-        },
+        world::{EntityMut, EntityRef, EntityWorldMut, FromWorld, World},
     };
 
     #[doc(hidden)]
     #[cfg(feature = "std")]
-    pub use crate::system::ParallelCommands;
+    pub use crate::{message::ParallelMessageWriter, system::ParallelCommands};
 
     #[doc(hidden)]
     #[cfg(feature = "bevy_reflect")]
@@ -121,8 +118,6 @@ pub mod prelude {
     pub use crate::reflect::AppFunctionRegistry;
 }
 
-pub use bevy_ecs_macros::VariantDefaults;
-
 /// Exports used by macros.
 ///
 /// These are not meant to be used directly and are subject to breaking changes.
@@ -131,7 +126,7 @@ pub mod __macro_exports {
     // Cannot directly use `alloc::vec::Vec` in macros, as a crate may not have
     // included `extern crate alloc;`. This re-export ensures we have access
     // to `Vec` in `no_std` and `std` contexts.
-    pub use crate::query::DebugCheckedUnwrap;
+    pub use alloc::format;
     pub use alloc::vec::Vec;
 }
 
@@ -172,7 +167,6 @@ mod tests {
     use bevy_tasks::{ComputeTaskPool, TaskPool};
     use core::{
         any::TypeId,
-        marker::PhantomData,
         sync::atomic::{AtomicUsize, Ordering},
     };
     use std::sync::Mutex;
@@ -185,9 +179,6 @@ mod tests {
     struct B(usize);
     #[derive(Component, Debug, PartialEq, Eq, Clone, Copy)]
     struct C;
-
-    #[derive(Default)]
-    struct NonSendA(PhantomData<*mut ()>);
 
     #[derive(Component, Clone, Debug)]
     struct DropCk(Arc<AtomicUsize>);
@@ -398,8 +389,10 @@ mod tests {
         world.spawn_at(e3, (TableStored("def"), A(456))).unwrap();
 
         assert_eq!(world.entities.count_spawned(), start + 2);
+        assert_eq!(world.entity_count(), start + 2);
         assert!(world.despawn(e1));
         assert_eq!(world.entities.count_spawned(), start + 1);
+        assert_eq!(world.entity_count(), start + 1);
         assert!(world.get::<TableStored>(e1).is_none());
         assert!(world.get::<A>(e1).is_none());
         assert_eq!(world.get::<TableStored>(e3).unwrap().0, "def");
@@ -1622,14 +1615,20 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
     fn non_send_drop_from_different_thread() {
+        struct MustNotDrop;
+        impl Drop for MustNotDrop {
+            fn drop(&mut self) {
+                panic!("Must not be dropped");
+            }
+        }
+
         let mut world = World::default();
-        world.insert_non_send(NonSendA::default());
+        world.insert_non_send(MustNotDrop);
 
         let thread = std::thread::spawn(move || {
-            // Dropping the non-send resource on a different thread
-            // Should result in a panic
+            // Dropping the world in another thread must
+            // not access the non-send resource to drop it.
             drop(world);
         });
 
@@ -1641,8 +1640,19 @@ mod tests {
     #[test]
     fn non_send_drop_from_same_thread() {
         let mut world = World::default();
-        world.insert_non_send(NonSendA::default());
+        let (dropck, dropped) = DropCk::new_pair();
+        world.insert_non_send(dropck);
         drop(world);
+        // The non-send data was dropped with the world.
+        assert_eq!(1, dropped.load(Ordering::Relaxed));
+
+        let mut world = World::default();
+        let (dropck, dropped) = DropCk::new_pair();
+        world.insert_non_send(dropck);
+        let _removed = world.remove_non_send::<DropCk>();
+        drop(world);
+        // The non-send data was not dropped, since it was removed from the world.
+        assert_eq!(0, dropped.load(Ordering::Relaxed));
     }
 
     #[test]

@@ -174,7 +174,9 @@ pub struct Update;
 
 /// The schedule that contains scene spawning.
 ///
-/// This runs after [`Update`] and before [`PostUpdate`]. See the [`Main`] schedule for more details about how schedules are run.
+/// This runs after [`Update`] and before [`PostUpdate`].
+///
+/// See the [`Main`] schedule for some details about how schedules are run.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct SpawnScene;
 
@@ -194,10 +196,6 @@ pub struct PostUpdate;
 /// See the [`Main`] schedule for some details about how schedules are run.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Last;
-
-/// Animation system set. This exists in [`PostUpdate`].
-#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
-pub struct AnimationSystems;
 
 /// Set enum for the systems relating to scene spawning.
 #[derive(Debug, Hash, PartialEq, Eq, Clone, SystemSet)]
@@ -325,6 +323,7 @@ impl Plugin for MainSchedulePlugin {
             .init_resource::<FixedMainScheduleOrder>()
             .add_systems(Main, Main::run_main)
             .add_systems(FixedMain, FixedMain::run_fixed_main)
+            .configure_sets(PostUpdate, TransformGizmoRenderStep)
             .configure_sets(
                 RunFixedMainLoop,
                 (
@@ -490,3 +489,10 @@ pub enum RunFixedMainLoopSystems {
     /// ```
     AfterFixedMainLoop,
 }
+
+/// A System set that runs all systems needed to render the transform gizmo to the screen, used in the `bevy_gizmos_render` crate
+/// This is defined here since it is used by many other
+/// bevy crates to specify system orderings.
+/// This is used for Bevy's Transform Gizmo and any other gizmo that render similar to it.
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub struct TransformGizmoRenderStep;
